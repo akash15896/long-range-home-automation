@@ -26,7 +26,7 @@ and next steps; the newest updates are at the top of each section. Read `LOCAL_N
 | `firmware/experiments/` | Early tests and probes (hello link test, SX1278 ID probe, stepper spin tests, standalone dimmer). |
 | `server/` | Rust automation server (`src/main.rs`; `static/*.html` are embedded with `include_str!`). |
 | `server/deploy/` | systemd unit and env template. |
-| `ios/` | iOS app (not started). `ios/README.md` = plan, identifiers, sign-in/refresh rules, data model. |
+| `ios/` | iOS app (SwiftUI, iOS 17+, `Automation.xcodeproj`). `ios/README.md` = layout, build/test, identifiers, sign-in/refresh rules. |
 | `scripts/build-firmware.sh` | Compile-check sketches (no upload). |
 | `scripts/build-server-pi.sh` | Cross-compile the server for the Pi (Docker, aarch64). |
 
@@ -56,7 +56,9 @@ next to the `.ino` (e.g. `dimmer_channel.h`). Each sketch folder has a `sketch.y
 - Libraries (sketchbook `libraries/`, not in this repo): **LoRa 0.8.0** (sandeepmistry), **WebSockets 2.6.1**
   (links2004 / Markus Sattler), **ArduinoJson 7.2.1**. Fresh machine:
   `arduino-cli lib install "LoRa@0.8.0" "WebSockets@2.6.1" "ArduinoJson@7.2.1"`
-- Rust server: built **on the Pi** (aarch64); no Rust toolchain on the Windows PC.
+- Rust server: built for the Pi with `scripts/build-server-pi.sh` (Docker) on the Windows PC or the Mac. The Mac also has
+  Rust (rustup) for `cargo test` / `cargo clippy` in `server/`; the Windows PC has no Rust toolchain (use Docker there).
+  On the Mac, Docker Desktop must be allowed to access the Documents folder, or `docker run` waits silently.
 
 ### Build / verify
 ```bash
@@ -65,6 +67,11 @@ scripts/build-firmware.sh LoRa_pico_curtain     # one sketch
 ```
 The master is skipped if `secrets.h` is missing; copy `secrets.example.h` first (placeholders compile fine).
 If the Arduino IDE has the sketch open, building with a separate `--build-path` (the script does) avoids clashes.
+
+iOS app (macOS with Xcode 26+; folders are synchronized groups, so new Swift files need no project edit):
+```bash
+cd ios && xcodebuild -scheme Automation -destination 'platform=iOS Simulator,name=iPhone 17' test
+```
 
 ### Upload (only with the user's OK)
 Ports change between sessions. Check `arduino-cli board list` and confirm with the user which board is which.
@@ -105,13 +112,15 @@ curtain, dim, status, scan) plus `server/static/index.html`. Keep the enum value
   emergency password (admin). Web = `automation_session` cookie (SameSite=Strict; mutating requests need our
   Origin). App = Bearer access token (15 min) + rotating refresh token (60 days, reuse = family revoked).
   Tokens are stored hashed. Admin-only actions live in `api::required_role`, enforced for REST and WebSocket.
+  Node names (admin-only, `PUT /api/v1/nodes/:id/name`, table `node_names`) are sent in the state as `name`;
+  the page and the app show them instead of the ID. Commands always use the ID.
 - When adding an action: update `api::build` + `api::required_role`, the master firmware, `static/index.html`,
-  and `API.md`.
+  `API.md`, and the iOS app (`ios/Automation/Models/Command.swift`; `needsAdmin` mirrors `required_role`).
 - Verify without a Rust install: `docker run --rm -v "<repo>/server:/src" -w /src rust:1-bookworm cargo test`
   (and `cargo clippy --all-targets`).
 - Deployed on the Pi as systemd service `automation`, binary `~/automation/bin/automation-server` (source copy in `~/automation`, not a git checkout),
   listening on 127.0.0.1:3000; Cloudflare tunnel maps the public hostname to it.
-- Deploy flow (**ask first**): cross-compile on the PC with `scripts/build-server-pi.sh` (~1 min, Docker), copy the
+- Deploy flow (**ask first**): build on the PC or Mac with `scripts/build-server-pi.sh` (~1-4 min, Docker), copy the
   binary to `~/automation/bin/`, keep the old one in a dated backup folder, restart, check the journal. Full steps and
   rollback: `server/README.md`. Do not build on the Pi (30+ minutes on 905 MB RAM).
 - `pkill -f <pattern>` over SSH also matches the SSH command's own shell (its command line contains the pattern);

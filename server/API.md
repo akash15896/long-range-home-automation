@@ -11,7 +11,7 @@ Errors look like `{"error": "human-readable message"}`.
 | Web page (same origin) | the `automation_session` cookie. Requests that change something must send our own `Origin` (browsers do this automatically) |
 
 Only emails on the server's allowlist can sign in. **admin** may run every command;
-**member** may not run `scan`, `led`, curtain `learn` or fan `home` (they get `403`).
+**member** may not run `scan`, `led`, curtain `learn` or fan `home`, or rename nodes (they get `403`).
 
 ### Sign in (mobile)
 
@@ -69,13 +69,14 @@ Revokes this device's access and refresh tokens.
 {
   "type": "state", "master_online": true, "led": false,
   "nodes": [
-    {"id": "E26D", "reachable": true, "rssi": -40, "snr": 9.5, "relays": [false,false,false,false],
+    {"id": "E26D", "name": "Living room curtain", "reachable": true, "rssi": -40, "snr": 9.5, "relays": [false,false,false,false],
      "fan": null, "fan_homing": false,
      "curtain": {"position": 100, "moving": false, "learning": false, "learned": true, "open": true, "closed": false, "fault": false},
      "dimmer": null}
   ]
 }
 ```
+`name` is `null` until an admin names the node (see below). Show the name instead of the ID when there is one.
 
 ### `POST /api/v1/commands`
 Runs one command and waits (up to 15 s) for the ESP32 master's LoRa result.
@@ -104,6 +105,16 @@ curl -X POST https://automation.example.com/api/v1/commands \
   -H "Authorization: Bearer $AT" -H "Content-Type: application/json" \
   -d '{"action":"curtain","node":"E26D","state":"goto","level":50}'
 ```
+
+### `PUT /api/v1/nodes/{id}/name` (admin)
+```
+PUT /api/v1/nodes/E26D/name   {"name": "Living room curtain"}
+```
+Names a node. The app and the web page show the name instead of the ID; commands still use the ID.
+The name is trimmed, at most 40 characters, no control characters. `""` or `null` removes it. Names are
+saved on the server (also for nodes that are not answering), and every open page and app gets a new `state` at once.
+
+`200` `{"id": "E26D", "name": "Living room curtain"}` · `400` bad ID or name · `403` not an admin
 
 ## Live updates: `GET /ws/ui` (WebSocket)
 

@@ -9,8 +9,8 @@ The HTML pages in `static/` are compiled into the binary with `include_str!`, so
 | `src/main.rs` | state, routes, browser/app WebSocket, ESP32 WebSocket |
 | `src/auth.rs` | who is calling (cookie / Bearer), web sign-in flows, app tokens, rate limits |
 | `src/oidc.rs` | Google/Apple ID-token verification (JWKS cache), Google code exchange, PKCE |
-| `src/db.rs` | SQLite: users, linked identities, hashed tokens (session / access / refresh) |
-| `src/api.rs` | REST handlers, command validation and roles (shared with the WebSocket) |
+| `src/db.rs` | SQLite: users, linked identities, hashed tokens (session / access / refresh), node names |
+| `src/api.rs` | REST handlers, command validation and roles (shared with the WebSocket), renaming nodes |
 | `src/config.rs` | environment variables, allowlist, roles |
 
 ## Sign-in
@@ -70,7 +70,7 @@ roles, command validation). The session cookie is `Secure`, so browsers keep it 
 
 ## Deploy (Raspberry Pi, Debian aarch64)
 
-The service runs `/home/<user>/automation/bin/automation-server`. Build it on the PC, not on the Pi
+The service runs `/home/<user>/automation/bin/automation-server`. Build it on the PC or the Mac, not on the Pi
 (cross-compiling in Docker takes about a minute; building on the Pi's 905 MB RAM takes 30+ minutes).
 
 1. `scripts/build-server-pi.sh` (repo root) → `build/server-aarch64/automation-server`.

@@ -3,6 +3,39 @@
 Paths below are relative to `firmware/` unless they start with `server/` (the sketches lived in the Arduino
 sketchbook root until 2026-11-18).
 
+## Update 2026-11-20 — node names (server + web page + iOS app; server DEPLOYED 23:31)
+- Admins can name a node (`PUT /api/v1/nodes/:id/name`, saved in the new `node_names` table). The state sends
+  `name` with each node; the web page and the app show it instead of the ID (ID still shown small next to it), and
+  activity messages say "Living room curtain (E26D): …". Members see the names but cannot rename. Commands still
+  use the ID. Web: "Rename" button next to a node's title. App: pencil in the node's header.
+- iOS: builds with no warnings, 11 tests pass, names checked by screenshot in demo mode. The rename alert was not
+  tapped through yet.
+- Server: 17 unit tests pass, clippy clean (Rust installed on the Mac with rustup, loaded from `~/.zshenv`).
+  Ran it locally with a fake ESP32 master: rename, live state + log on the page socket, names in node messages,
+  403 without our Origin, 400 for bad names/IDs, names kept after a restart. Old pages/apps simply ignore `name`.
+- Pi binary built on the Mac (Docker Desktop, `scripts/build-server-pi.sh`, 3 min 50 s compile):
+  `build/server-aarch64/automation-server`, sha256 `4b352333…0c48834559f901108ef8308c0270d371`, needs glibc ≤ 2.34
+  (the Pi has 2.41).
+- **Deployed 2026-11-20 23:31** from the Mac (key-based SSH, see `LOCAL_NOTES.md`): smoke test of the new binary on
+  port 3999 first, then backup in `~/automation/backup-2026-11-20/` (old binary as `automation-server.bin`, old
+  source, and `db/` = copy of `/var/lib/automation/` taken while the service was stopped), source in `~/automation`
+  updated to the repo (it only differed by CRLF line endings), binary swapped, service restarted. Log: all four
+  sign-in methods on, no errors. Public check: `/login` 200, `PUT /api/v1/nodes/E26D/name` signed out → 401 (route
+  live). Not yet done: renaming a node from the website or the phone.
+  Rollback: copy `backup-2026-11-20/automation-server.bin` to `~/automation/bin/automation-server` and restart.
+
+## Update 2026-11-18 — iOS app started (`ios/`)
+- Xcode project `ios/Automation.xcodeproj` (SwiftUI, iOS 17+, Swift 6, bundle ID `me.akashmahor.automation`, Sign in
+  with Apple entitlement). Made on the Mac with Xcode 27.2. Layout, build and test commands: `ios/README.md`.
+- Done: Sign in with Apple → server tokens (refresh token in the Keychain, single-flight refresh), live state over
+  `/ws/ui`, controls for relays, fan, curtain and dimmer, admin-only items hidden for members, activity log.
+  Debug builds have a `--demo` launch argument with sample nodes.
+- Verified: builds with no warnings, 11 unit tests pass (iOS 26.5 simulator), sign-in and home screens checked by
+  screenshot (home in demo mode). **Not yet run against the real server or on a phone.** The iOS 27.0 simulator
+  runtime is listed but not installed on this Mac; use iOS 26.5 or download it in Xcode → Settings → Components.
+- Next: pick the signing team in Xcode, run on a phone and sign in with Apple; then Google sign-in (create the
+  Google iOS OAuth client, add it to `GOOGLE_APP_CLIENT_IDS` on the Pi), an app icon, TestFlight.
+
 ## Update 2026-11-18 — server: Google/Apple sign-in + REST API (DEPLOYED 16:00)
 - Server v0.2.0 in `server/`: Google and Apple sign-in (web + mobile ID tokens), email allowlist with admin/member
   roles, emergency password kept (admin, rate-limited), SQLite user/token store (`/var/lib/automation`), REST API

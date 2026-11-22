@@ -3,6 +3,7 @@
 //!   GET  /api/v1/me         who am I: email, name, role
 //!   GET  /api/v1/state      master online?, LED, every node (same JSON the page gets)
 //!   POST /api/v1/commands   run a command; waits for the master's LoRa result (up to 15 s)
+//!   PUT  /api/v1/nodes/:id/name   name a node (admin); the name is shown instead of its ID
 //!
 //! Commands use the same JSON as the page's WebSocket, e.g.
 //!   {"action":"relay","node":"E26D","relay":1,"state":"toggle"}
@@ -12,7 +13,7 @@
 use std::{sync::Arc, sync::atomic::Ordering, time::Duration};
 
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -24,10 +25,11 @@ use tokio::sync::oneshot;
 use crate::{
     auth::{user_json, ApiError, AuthUser},
     config::Role,
-    snapshot, AppState,
+    broadcast_state, snapshot, AppState,
 };
 
 const RESULT_TIMEOUT: Duration = Duration::from_secs(15);
+pub const MAX_NODE_NAME: usize = 40;
 
 #[derive(Deserialize, Debug, Default)]
 pub struct Command {
@@ -48,6 +50,20 @@ fn valid_node(node: Option<&str>) -> Result<String, String> {
         Ok(node)
     } else {
         Err(format!("Unknown node \"{node}\"."))
+    }
+}
+
+/// A node name: trimmed, at most 40 characters, no control characters. Empty means "no name".
+fn valid_name(name: Option<&str>) -> Result<Option<String>, String> {
+    let name = name.unwrap_or_default().trim();
+    if name.is_empty() {
+        Ok(None)
+    } else if name.chars().count() > MAX_NODE_NAME {
+        Err(format!("A name can have at most {MAX_NODE_NAME} characters."))
+    } else if name.chars().any(char::is_control) {
+        Err("A name cannot contain control characters.".into())
+    } else {
+        Ok(Some(name.to_string()))
     }
 }
 
@@ -212,6 +228,48 @@ pub async fn command(State(st): State<Arc<AppState>>, user: AuthUser, Json(cmd):
     }
 }
 
+#[derive(Deserialize, Debug, Default)]
+pub struct NodeName {
+    pub name: Option<String>,
+}
+
+/// Names a node, or removes its name (empty or null). Admin only, like the other setup actions.
+pub async fn rename_node(
+    State(st): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    Json(body): Json<NodeName>,
+) -> Result<Json<Value>, ApiError> {
+    if user.role != Role::Admin {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Only an admin can rename nodes."));
+    }
+    let node = valid_node(Some(id.as_str())).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    if node == "all" {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Choose one node."));
+    }
+    let name = valid_name(body.name.as_deref()).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    if let Err(e) = st.db.set_node_name(&node, name.as_deref(), &user.user.email) {
+        eprintln!("could not save the name of node {node}: {e}");
+        return Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Could not save the name."));
+    }
+    println!("node {node} renamed by {}: {name:?}", user.user.email);
+    let text = {
+        let mut status = st.status.lock().await;
+        match &name {
+            Some(n) => {
+                status.names.insert(node.clone(), n.clone());
+                format!("Node {node} is now called \"{n}\".")
+            }
+            None => {
+                status.names.remove(&node);
+                format!("Node {node} has no name now.")
+            }
+        }
+    };
+    broadcast_state(&st, Some((text, "info"))).await;
+    Ok(Json(json!({ "id": node, "name": name })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,5 +317,49 @@ mod tests {
         assert!(build(&cmd("relay", Some("XYZ!"), Some("on"), None), 1).is_err());
         assert!(build(&cmd("fan", Some("all"), None, Some(10)), 1).is_err());
         assert!(build(&cmd("reboot", None, None, None), 1).is_err());
+    }
+
+    #[test]
+    fn node_names_are_validated() {
+        assert_eq!(valid_name(Some("  Living room ")), Ok(Some("Living room".into())));
+        assert_eq!(valid_name(Some("   ")), Ok(None));
+        assert_eq!(valid_name(None), Ok(None));
+        // Characters, not bytes: 40 Devanagari letters are 120 bytes.
+        assert!(valid_name(Some("क".repeat(MAX_NODE_NAME).as_str())).unwrap().is_some());
+        assert!(valid_name(Some("a".repeat(MAX_NODE_NAME + 1).as_str())).is_err());
+        assert!(valid_name(Some("Hall\nway")).is_err());
+    }
+
+    fn caller(role: Role) -> AuthUser {
+        let user = crate::db::User { id: 1, email: "someone@example.com".into(), name: None };
+        AuthUser { user, role, family: "f".into(), via: crate::auth::Via::Bearer }
+    }
+
+    async fn rename(st: &Arc<AppState>, role: Role, id: &str, name: Option<&str>) -> Result<Value, StatusCode> {
+        let body = NodeName { name: name.map(Into::into) };
+        rename_node(State(st.clone()), caller(role), Path(id.into()), Json(body)).await.map(|j| j.0).map_err(|e| e.0)
+    }
+
+    #[tokio::test]
+    async fn admins_name_nodes_and_the_state_shows_it() {
+        let st = Arc::new(test_state());
+        st.status.lock().await.nodes.insert("E26D".into(), Default::default());
+
+        assert_eq!(rename(&st, Role::Member, "E26D", Some("Curtain")).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(rename(&st, Role::Admin, "all", Some("Everything")).await, Err(StatusCode::BAD_REQUEST));
+        assert_eq!(rename(&st, Role::Admin, "E26D", Some("x".repeat(41).as_str())).await, Err(StatusCode::BAD_REQUEST));
+
+        let ok = rename(&st, Role::Admin, "e26d", Some(" Living room curtain ")).await.unwrap();
+        assert_eq!(ok, json!({ "id": "E26D", "name": "Living room curtain" }));
+        let snap: Value = serde_json::from_str(&snapshot(&*st.status.lock().await)).unwrap();
+        assert_eq!(snap["nodes"][0]["name"], "Living room curtain");
+        assert_eq!(st.db.node_names().unwrap()["E26D"], "Living room curtain");
+
+        // A node that is not in the list right now can be named too; an empty name removes it.
+        rename(&st, Role::Admin, "77CA", Some("Garage")).await.unwrap();
+        rename(&st, Role::Admin, "E26D", Some("")).await.unwrap();
+        let snap: Value = serde_json::from_str(&snapshot(&*st.status.lock().await)).unwrap();
+        assert_eq!(snap["nodes"][0]["name"], Value::Null);
+        assert_eq!(st.db.node_names().unwrap().into_keys().collect::<Vec<_>>(), ["77CA"]);
     }
 }

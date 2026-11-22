@@ -32,7 +32,7 @@ use axum::{
     },
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Router,
 };
 use serde_json::{json, Value};
@@ -69,6 +69,8 @@ pub struct Status {
     master_online: bool,
     led: Option<bool>,
     nodes: BTreeMap<String, Node>,
+    /// Names admins gave the nodes (saved in the database). Kept for nodes that are not in the list.
+    names: BTreeMap<String, String>,
     // Set when the master connects: its first node list is followed by a status request,
     // so the page learns which nodes are curtains without a manual refresh.
     refresh_on_nodes: bool,
@@ -124,6 +126,7 @@ async fn main() {
 }
 
 fn new_state(config: Config, db: db::Db, http: reqwest::Client) -> AppState {
+    let names = db.node_names().unwrap_or_else(|e| panic!("cannot read node names: {e}"));
     AppState {
         config,
         db,
@@ -134,7 +137,7 @@ fn new_state(config: Config, db: db::Db, http: reqwest::Client) -> AppState {
         login_limiter: auth::RateLimiter::new(10, Duration::from_secs(15 * 60)),
         api_limiter: auth::RateLimiter::new(30, Duration::from_secs(60)),
         device: Mutex::new(None),
-        status: Mutex::new(Status::default()),
+        status: Mutex::new(Status { names, ..Status::default() }),
         ui_tx: broadcast::channel(64).0,
         next_id: AtomicU64::new(1),
         waiters: Mutex::new(HashMap::new()),
@@ -162,6 +165,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/me", get(api::me))
         .route("/api/v1/state", get(api::state))
         .route("/api/v1/commands", post(api::command))
+        .route("/api/v1/nodes/:id/name", put(api::rename_node))
         .route("/ws/ui", get(ui_ws))
         .route("/ws/device", get(device_ws))
         .with_state(state)
@@ -197,13 +201,21 @@ pub fn snapshot(status: &Status) -> String {
         .iter()
         .map(|(id, n)| {
             json!({
-                "id": id, "relays": n.relays, "fan": n.fan, "fan_homing": n.fan_homing,
+                "id": id, "name": status.names.get(id), "relays": n.relays, "fan": n.fan, "fan_homing": n.fan_homing,
                 "curtain": n.curtain, "dimmer": n.dimmer, "rssi": n.rssi, "snr": n.snr, "reachable": n.reachable
             })
         })
         .collect();
     json!({ "type": "state", "master_online": status.master_online, "led": status.led, "nodes": nodes })
         .to_string()
+}
+
+/// "Living room (E26D)" for a named node, "Node E26D" otherwise. Used in activity messages.
+fn node_label(status: &Status, id: &str) -> String {
+    match status.names.get(id) {
+        Some(name) => format!("{name} ({id})"),
+        None => format!("Node {id}"),
+    }
 }
 
 fn log_message(text: &str, level: &str) -> String {
@@ -451,7 +463,7 @@ async fn handle_device_message(st: &AppState, text: &str) {
                 }
                 status.nodes = nodes;
                 refresh = std::mem::take(&mut status.refresh_on_nodes) && !status.nodes.is_empty();
-                log =Some((format!("Scan finished: {} node(s) found.", status.nodes.len()), "info"));
+                log = Some((format!("Scan finished: {} node(s) found.", status.nodes.len()), "info"));
             }
             Some("result") => {
                 // A REST call may be waiting for exactly this result.
@@ -468,6 +480,7 @@ async fn handle_device_message(st: &AppState, text: &str) {
                     let state = if status.led == Some(true) { "ON" } else { "OFF" };
                     log = Some((format!("ESP32 LED is {state}."), "info"));
                 } else if let Some(id) = v["node"].as_str() {
+                    let label = node_label(&status, id);
                     let node = status.nodes.entry(id.to_string()).or_default();
                     let reason = v["error"].as_str().unwrap_or("did not answer");
                     // A node that answered with an error (e.g. "has no fan") is still reachable.
@@ -486,7 +499,7 @@ async fn handle_device_message(st: &AppState, text: &str) {
                     if ok && node.curtain.is_some() {
                         node.rssi = v["rssi"].as_i64();
                         node.snr = v["snr"].as_f64();
-                        log = Some((format!("Node {id}: curtain {}", curtain_summary(&v["curtain"])), "info"));
+                        log = Some((format!("{label}: curtain {}", curtain_summary(&v["curtain"])), "info"));
                     } else if ok {
                         for (i, b) in v["relays"].as_array().into_iter().flatten().take(4).enumerate() {
                             node.relays[i] = b.as_bool().unwrap_or(false);
@@ -496,8 +509,8 @@ async fn handle_device_message(st: &AppState, text: &str) {
                         node.fan = v["fan"]["level"].as_u64().map(|l| l.min(100) as u8);
                         node.fan_homing = v["fan"]["homing"].as_bool().unwrap_or(false);
                         let mut text = match &node.dimmer {
-                            Some(d) => format!("Node {id}: light {}", dimmer_summary(d)),
-                            None => format!("Node {id}: {}", relay_summary(&node.relays)),
+                            Some(d) => format!("{label}: light {}", dimmer_summary(d)),
+                            None => format!("{label}: {}", relay_summary(&node.relays)),
                         };
                         if let Some(level) = node.fan {
                             text += &format!(", fan {level}%");
@@ -507,7 +520,7 @@ async fn handle_device_message(st: &AppState, text: &str) {
                         }
                         log = Some((text, "info"));
                     } else {
-                        log = Some((format!("Node {id}: {reason}."), "error"));
+                        log = Some((format!("{label}: {reason}."), "error"));
                     }
                 } else if let Some(err) = v["error"].as_str() {
                     log = Some((format!("Master: {err}"), "error"));

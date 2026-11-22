@@ -1,4 +1,4 @@
-//! SQLite store for users, their sign-in identities and their tokens.
+//! SQLite store for users, their sign-in identities, their tokens and the names of the nodes.
 //!
 //! Tokens are random 256-bit strings. Only their SHA-256 hash is stored, so a copy of the
 //! database cannot be used to sign in. Kinds:
@@ -9,6 +9,7 @@
 //! or reusing an old refresh token revokes the whole family.
 
 use std::{
+    collections::BTreeMap,
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -115,6 +116,12 @@ CREATE TABLE IF NOT EXISTS tokens (
     used       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS tokens_family ON tokens(family);
+CREATE TABLE IF NOT EXISTS node_names (
+    node       TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    updated_by TEXT NOT NULL
+);
 ";
 
 impl Db {
@@ -259,6 +266,28 @@ impl Db {
     pub fn prune(&self) -> rusqlite::Result<usize> {
         self.conn().execute("DELETE FROM tokens WHERE expires_at <= ?1", params![now()])
     }
+
+    /// The names admins gave the nodes, by node ID.
+    pub fn node_names(&self) -> rusqlite::Result<BTreeMap<String, String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT node, name FROM node_names")?;
+        let names = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(names)
+    }
+
+    /// Names a node, or removes its name when `name` is None.
+    pub fn set_node_name(&self, node: &str, name: Option<&str>, by: &str) -> rusqlite::Result<()> {
+        let conn = self.conn();
+        match name {
+            Some(name) => conn.execute(
+                "INSERT INTO node_names (node, name, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(node) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+                params![node, name, now(), by],
+            )?,
+            None => conn.execute("DELETE FROM node_names WHERE node = ?1", params![node])?,
+        };
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -310,5 +339,19 @@ mod tests {
         assert!(matches!(db.refresh(&rt1).unwrap(), Refresh::Reused));
         assert!(matches!(db.refresh(&rt2).unwrap(), Refresh::Invalid));
         assert!(matches!(db.refresh("rt_unknown").unwrap(), Refresh::Invalid));
+    }
+
+    #[test]
+    fn node_names_are_saved_replaced_and_removed() {
+        let db = db();
+        assert!(db.node_names().unwrap().is_empty());
+        db.set_node_name("E26D", Some("Curtain"), "boss@example.com").unwrap();
+        db.set_node_name("E29E", Some("Bedroom"), "boss@example.com").unwrap();
+        db.set_node_name("E26D", Some("Living room curtain"), "boss@example.com").unwrap();
+        let names = db.node_names().unwrap();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names["E26D"], "Living room curtain");
+        db.set_node_name("E26D", None, "boss@example.com").unwrap();
+        assert_eq!(db.node_names().unwrap().into_keys().collect::<Vec<_>>(), ["E29E"]);
     }
 }

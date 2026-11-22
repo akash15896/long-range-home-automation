@@ -28,6 +28,9 @@
   .pill.ok { color: var(--on); } .pill.ok::before { background: var(--on); }
   .pill.bad { color: var(--error); } .pill.bad::before { background: var(--error); }
   .head-right { display: flex; gap: 10px; align-items: center; }
+  .title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .title h2 { overflow-wrap: anywhere; }
+  button.small { padding: 2px 10px; font-size: .8rem; }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
   .meta { color: var(--muted); font-size: .85rem; font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -157,11 +160,24 @@
     card.className = "card";
     const head = document.createElement("div");
     head.className = "row";
-    const title = document.createElement("h2");
-    title.textContent = "Node " + n.id;
+    const title = document.createElement("div");
+    title.className = "title";
+    const h2 = document.createElement("h2");
+    h2.textContent = n.name || "Node " + n.id;
+    title.append(h2);
+    if (isAdmin()) {
+      // Naming is stored on the server, so it works while the master is offline.
+      const rename = document.createElement("button");
+      rename.className = "small";
+      rename.textContent = "Rename";
+      rename.setAttribute("aria-label", "Rename " + h2.textContent);
+      rename.onclick = () => renameNode(n);
+      title.append(rename);
+    }
     const meta = document.createElement("div");
     meta.className = "meta";
     const parts = [];
+    if (n.name) parts.push(n.id);
     if (n.rssi !== null) parts.push(n.rssi + " dBm");
     if (n.snr !== null) parts.push("SNR " + n.snr.toFixed(1) + " dB");
     meta.textContent = parts.join(" · ");
@@ -362,7 +378,27 @@
     return box;
   }
 
-  $("led-on").onclick =() => send({ action: "led", state: "on" });
+  // The server saves the name and sends the new state to every open page and app.
+  async function renameNode(n) {
+    const name = prompt(`Name for node ${n.id} (up to 40 characters). Leave empty to show the ID.`, n.name || "");
+    if (name === null) return;
+    try {
+      const r = await fetch(`/api/v1/nodes/${n.id}/name`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      if (r.status === 401) { location.href = "/login"; return; }
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        log(body.error || `Could not rename the node (error ${r.status}).`, "error");
+      }
+    } catch (_) {
+      log("Could not reach the server.", "error");
+    }
+  }
+
+  $("led-on").onclick = () => send({ action: "led", state: "on" });
   $("led-off").onclick = () => send({ action: "led", state: "off" });
   $("scan").onclick = () => { if (send({ action: "scan" })) log("Scanning for nodes…"); };
   $("refresh").onclick = () => send({ action: "status", node: "all" });
