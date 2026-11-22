@@ -15,6 +15,12 @@ firmware/**/build/
 *.bin
 *.hex
 
+# --- Xcode (ios/) ---
+xcuserdata/
+*.xcuserstate
+DerivedData/
+/ios/build/
+
 # --- Python ---
 __pycache__/
 *.pyc

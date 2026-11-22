@@ -12,7 +12,7 @@ browser ── HTTPS ──> Rust server (Raspberry Pi, Cloudflare tunnel) ─�
 |---|---|
 | [`firmware/`](firmware/) | Arduino sketches: master, Pico/ESP32/Nano nodes, experiments, perfboard + PCB generators |
 | [`server/`](server/) | Rust (axum) web server: Google/Apple sign-in, REST API ([`API.md`](server/API.md)), deployment files |
-| [`ios/`](ios/) | iOS app (not started): build notes, sign-in flow, API usage |
+| [`ios/`](ios/) | iOS app (SwiftUI): Sign in with Apple, live state, controls for every node type |
 | [`scripts/`](scripts/) | Helper scripts (compile all sketches) |
 | [`PROJECT_STATUS.md`](PROJECT_STATUS.md) | Running log: hardware state, test results, next steps |
 | [`AGENTS.md`](AGENTS.md) | Build, upload, protocol and safety notes (for humans and coding agents) |
