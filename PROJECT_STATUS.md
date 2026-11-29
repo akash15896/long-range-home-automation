@@ -3,6 +3,20 @@
 Paths below are relative to `firmware/` unless they start with `server/` (the sketches lived in the Arduino
 sketchbook root until 2026-11-18).
 
+## Update 2026-11-29 — Alexa: private Smart Home skill + server support (DEPLOYED 2026-11-29)
+- Alexa skill (developer console, development stage, Europe/India region) → AWS Lambda `alexa-home-lora` in
+  **eu-west-1** (Alexa rejects ap-south-1) → `POST /api/v1/commands` / `GET /api/v1/state` with the user's Amazon
+  token. Devices: Light (E29E `dim`), Fan (E29E `fan`, speeds 1-5 = 20-100%), Curtain (E26D). Account linking via
+  Login with Amazon security profile "Home LoRa Control" (scope `profile`). Lambda code: `alexa/lambda/index.mjs`, setup: `alexa/README.md`.
+- Server: new `src/amazon.rs`. Bearer tokens starting `Atza|` are checked with Amazon tokeninfo (audience must be
+  `AMAZON_CLIENT_ID`) + profile (email), then the normal allowlist; cached by hash until expiry (max 1 h).
+  `auth::authenticate` is now async. 18 tests, clippy clean.
+- Deployed: `AMAZON_CLIENT_ID` added to the Pi env (backup `automation.env.bak-20261129`), old binary in
+  `~/automation/backup-2026-11-29/`. Log shows "Alexa (Amazon) on"; a fake `Atza|` token gets 401.
+- **Works end to end (2026-11-29 ~23:50):** light controlled from the Alexa app. The first try after deploy
+  showed "There was a problem" (stale state / skill link); fixed by the checks in the session, no code change.
+- Next: try fan and curtain by voice.
+
 ## Update 2026-11-20 — node names (server + web page + iOS app; server DEPLOYED 23:31)
 - Admins can name a node (`PUT /api/v1/nodes/:id/name`, saved in the new `node_names` table). The state sends
   `name` with each node; the web page and the app show it instead of the ID (ID still shown small next to it), and

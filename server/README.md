@@ -8,6 +8,7 @@ The HTML pages in `static/` are compiled into the binary with `include_str!`, so
 |---|---|
 | `src/main.rs` | state, routes, browser/app WebSocket, ESP32 WebSocket |
 | `src/auth.rs` | who is calling (cookie / Bearer), web sign-in flows, app tokens, rate limits |
+| `src/amazon.rs` | Login with Amazon access tokens from the Alexa skill (tokeninfo + profile, hashed cache) |
 | `src/oidc.rs` | Google/Apple ID-token verification (JWKS cache), Google code exchange, PKCE |
 | `src/db.rs` | SQLite: users, linked identities, hashed tokens (session / access / refresh), node names |
 | `src/api.rs` | REST handlers, command validation and roles (shared with the WebSocket), renaming nodes |
@@ -19,6 +20,8 @@ The HTML pages in `static/` are compiled into the binary with `include_str!`, so
   `AUTOMATION_MEMBERS` get in. One person signing in with both providers (same email) gets one account.
 - **Emergency password** (`AUTOMATION_PASSWORD`): admin login for when Google/Apple are unavailable.
   Rate-limited to 10 tries per 15 minutes per IP. Leave empty to turn it off.
+- **Alexa** (`AMAZON_CLIENT_ID`): the Alexa skill's Lambda sends the user's Login with Amazon token as a
+  Bearer token. See "Alexa setup" below.
 - Tokens are random and stored only as SHA-256 hashes in SQLite, so restarts keep everyone signed in.
 
 ### Adding or removing people
@@ -57,6 +60,20 @@ AUTOMATION_MEMBERS=family1@gmail.com,family2@icloud.com
    never calls Apple's token endpoint.
 4. "Hide My Email" users arrive as `…@privaterelay.appleid.com`: add that address to the allowlist, or have them
    share their real email.
+
+### Alexa setup (private Smart Home skill)
+The skill (developer.amazon.com, Smart Home, development stage only) calls an AWS Lambda, which forwards
+commands to `POST /api/v1/commands` and reads `GET /api/v1/state` with the user's Amazon token.
+1. Account linking uses **Login with Amazon**: a security profile (name must not contain "Alexa"/"Amazon"),
+   scope `profile`, Auth Code Grant, `https://www.amazon.com/ap/oa` and `https://api.amazon.com/auth/o2/token`.
+   Add the skill's three Alexa Redirect URLs to the profile's *Allowed Return URLs*.
+2. Put the security profile's **Client ID** (`amzn1.application-oa2-client.…`, not the secret) in
+   `AMAZON_CLIENT_ID` and restart. Tokens issued to any other client are refused.
+3. The server asks Amazon `auth/o2/tokeninfo` (audience check) and `user/profile` (email), then applies the
+   allowlist. Results are cached by token hash until the token expires (≤ 1 h). Add the Amazon account's email
+   to `AUTOMATION_ADMINS` / `AUTOMATION_MEMBERS`, or commands get `403`.
+4. The Lambda must be in **eu-west-1** for the Europe/India skill region (Alexa rejects other regions there),
+   with an *Alexa Smart Home* trigger bound to the skill ID.
 
 ## Run locally (Docker, no Rust install needed)
 ```bash

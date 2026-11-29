@@ -4,6 +4,7 @@
 //!   - web page: the `automation_session` cookie (HttpOnly, Secure, SameSite=Strict). Requests
 //!     that change something must also come from our own Origin (CSRF protection).
 //!   - mobile app: `Authorization: Bearer <access token>` from /api/v1/auth/{google,apple,refresh}.
+//!   - Alexa skill: `Authorization: Bearer Atza|...`, a Login with Amazon token (see amazon.rs).
 //!
 //! The role is looked up from the allowlist on every request, so removing an email from
 //! AUTOMATION_ADMINS/AUTOMATION_MEMBERS (and restarting) locks that person out at once.
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
+    amazon::{self, AmazonError},
     config::{Role, PASSWORD_ACCOUNT},
     db::{self, new_token, Refresh, TokenKind, User},
     oidc::{self, NonceCheck, Provider},
@@ -143,9 +145,38 @@ pub fn origin_allowed(st: &AppState, headers: &HeaderMap) -> bool {
     origin == st.config.origin || origin.split("://").nth(1) == Some(host)
 }
 
+/// A caller with an Amazon access token (Alexa skill). Same allowlist and roles as everyone else.
+async fn amazon_user(st: &AppState, headers: &HeaderMap, token: &str) -> Result<AuthUser, ApiError> {
+    if st.config.amazon_client_ids.is_empty() {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "Alexa access is not set up on this server."));
+    }
+    let id = match amazon::verify(&st.http, &st.amazon_tokens, token, &st.config.amazon_client_ids).await {
+        Ok(id) => id,
+        Err(AmazonError::Rejected(msg)) => {
+            eprintln!("Amazon token refused from {}: {msg}", client_ip(headers));
+            // Bad tokens cost a call to Amazon each time, so count them like sign-in attempts.
+            rate_check(st, headers)?;
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, msg));
+        }
+        Err(AmazonError::Unreachable(msg)) => {
+            eprintln!("{msg}");
+            return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Could not check the Amazon sign-in. Try again."));
+        }
+    };
+    let Some(role) = st.config.role_for(&id.email) else {
+        println!("Alexa refused: {} is not on the allowlist", id.email);
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "This Amazon account's email is not on the allowed list."));
+    };
+    let user = st.db.user_for_identity("amazon", &id.subject, &id.email, id.name.as_deref()).map_err(internal)?;
+    Ok(AuthUser { user, role, family: format!("amazon:{}", id.subject), via: Via::Bearer })
+}
+
 /// Authenticates a request without the CSRF check (callers decide when it is needed).
-pub fn authenticate(st: &AppState, headers: &HeaderMap) -> Result<AuthUser, ApiError> {
+pub async fn authenticate(st: &AppState, headers: &HeaderMap) -> Result<AuthUser, ApiError> {
     let (owner, via) = if let Some(token) = bearer(headers) {
+        if amazon::looks_like_amazon(token) {
+            return amazon_user(st, headers, token).await;
+        }
         let owner = st.db.lookup(TokenKind::Access, token);
         (owner.ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "The access token is invalid or expired."))?, Via::Bearer)
     } else if let Some(token) = cookie(headers, SESSION_COOKIE) {
@@ -166,7 +197,7 @@ impl FromRequestParts<Arc<AppState>> for AuthUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, st: &Arc<AppState>) -> Result<Self, Self::Rejection> {
-        let user = authenticate(st, &parts.headers)?;
+        let user = authenticate(st, &parts.headers).await?;
         let safe = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
         if user.via == Via::Cookie && !safe && !origin_allowed(st, &parts.headers) {
             return Err(ApiError::new(StatusCode::FORBIDDEN, "Request blocked: it did not come from this site."));

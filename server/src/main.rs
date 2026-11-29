@@ -10,6 +10,7 @@
 //! People sign in with Google or Apple (allowlisted emails, admin/member roles) or with the
 //! emergency password (see auth.rs). Settings: config.rs and deploy/automation.env.example.
 
+mod amazon;
 mod api;
 mod auth;
 mod config;
@@ -82,6 +83,8 @@ pub struct AppState {
     http: reqwest::Client,
     google_keys: oidc::KeyCache,
     apple_keys: oidc::KeyCache,
+    /// Amazon tokens from the Alexa skill that were already checked.
+    amazon_tokens: amazon::TokenCache,
     /// Web sign-ins started but not finished yet, by their `state` value.
     pending: Mutex<HashMap<String, auth::PendingFlow>>,
     /// Password login attempts per IP.
@@ -108,11 +111,12 @@ async fn main() {
         .expect("cannot build HTTP client");
     let bind = config.bind.clone();
     println!(
-        "sign-in methods: password {}, Google {}, Apple web {}, Apple app {}",
+        "sign-in methods: password {}, Google {}, Apple web {}, Apple app {}, Alexa (Amazon) {}",
         on_off(config.password.is_some()),
         on_off(config.google.is_some()),
         on_off(config.apple.as_ref().is_some_and(|a| a.services_id.is_some())),
         on_off(config.apple.as_ref().is_some_and(|a| !a.bundle_ids.is_empty())),
+        on_off(!config.amazon_client_ids.is_empty()),
     );
 
     let state = Arc::new(new_state(config, db, http));
@@ -133,6 +137,7 @@ fn new_state(config: Config, db: db::Db, http: reqwest::Client) -> AppState {
         http,
         google_keys: oidc::KeyCache::new(oidc::Provider::Google),
         apple_keys: oidc::KeyCache::new(oidc::Provider::Apple),
+        amazon_tokens: amazon::TokenCache::default(),
         pending: Mutex::new(HashMap::new()),
         login_limiter: auth::RateLimiter::new(10, Duration::from_secs(15 * 60)),
         api_limiter: auth::RateLimiter::new(30, Duration::from_secs(60)),
@@ -183,14 +188,14 @@ async fn prune_tokens(st: Arc<AppState>) {
 }
 
 async fn index(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    match auth::authenticate(&st, &headers) {
+    match auth::authenticate(&st, &headers).await {
         Ok(u) if u.via == Via::Cookie => Html(INDEX_HTML).into_response(),
         _ => Redirect::to("/login").into_response(),
     }
 }
 
 async fn session_check(State(st): State<Arc<AppState>>, headers: HeaderMap) -> StatusCode {
-    if auth::authenticate(&st, &headers).is_ok() { StatusCode::NO_CONTENT } else { StatusCode::UNAUTHORIZED }
+    if auth::authenticate(&st, &headers).await.is_ok() { StatusCode::NO_CONTENT } else { StatusCode::UNAUTHORIZED }
 }
 
 // ---------- shared state sent to pages ----------
@@ -233,7 +238,7 @@ async fn broadcast_state(st: &AppState, log: Option<(String, &str)>) {
 // ---------- browser / app WebSocket ----------
 
 async fn ui_ws(ws: WebSocketUpgrade, State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let user = match auth::authenticate(&st, &headers) {
+    let user = match auth::authenticate(&st, &headers).await {
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };

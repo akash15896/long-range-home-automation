@@ -26,6 +26,7 @@ and next steps; the newest updates are at the top of each section. Read `LOCAL_N
 | `firmware/experiments/` | Early tests and probes (hello link test, SX1278 ID probe, stepper spin tests, standalone dimmer). |
 | `server/` | Rust automation server (`src/main.rs`; `static/*.html` are embedded with `include_str!`). |
 | `server/deploy/` | systemd unit and env template. |
+| `alexa/` | Private Alexa Smart Home skill: `lambda/index.mjs` (AWS Lambda, eu-west-1) translating Alexa directives to the server's REST API. Setup in `alexa/README.md`. |
 | `ios/` | iOS app (SwiftUI, iOS 17+, `Automation.xcodeproj`). `ios/README.md` = layout, build/test, identifiers, sign-in/refresh rules. |
 | `scripts/build-firmware.sh` | Compile-check sketches (no upload). |
 | `scripts/build-server-pi.sh` | Cross-compile the server for the Pi (Docker, aarch64). |

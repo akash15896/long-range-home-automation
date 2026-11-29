@@ -8,6 +8,7 @@ Errors look like `{"error": "human-readable message"}`.
 | Client | How |
 |---|---|
 | Mobile app | `Authorization: Bearer <access_token>` from the sign-in endpoints below |
+| Alexa skill (Lambda) | `Authorization: Bearer Atza\|…`: the Login with Amazon access token from Alexa account linking. Accepted only if issued to `AMAZON_CLIENT_ID`; the Amazon account's email goes through the same allowlist |
 | Web page (same origin) | the `automation_session` cookie. Requests that change something must send our own `Origin` (browsers do this automatically) |
 
 Only emails on the server's allowlist can sign in. **admin** may run every command;

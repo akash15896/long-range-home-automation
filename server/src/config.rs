@@ -52,6 +52,8 @@ pub struct Config {
     pub members: HashSet<String>,
     pub google: Option<GoogleConfig>,
     pub apple: Option<AppleConfig>,
+    /// Login with Amazon client IDs whose access tokens are accepted (Alexa skill). Empty = off.
+    pub amazon_client_ids: Vec<String>,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -100,6 +102,7 @@ impl Config {
             members: emails("AUTOMATION_MEMBERS"),
             google,
             apple,
+            amazon_client_ids: list("AMAZON_CLIENT_ID"),
         };
 
         if config.password.as_deref() == Some("change-me") || config.device_token.starts_with("replace-with") {
@@ -142,6 +145,7 @@ pub fn test_config() -> Config {
         members: ["kid@example.com".to_string()].into(),
         google: None,
         apple: None,
+        amazon_client_ids: vec![],
     }
 }
 
