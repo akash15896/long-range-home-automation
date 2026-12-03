@@ -4,6 +4,7 @@
 //!   GET  /api/v1/state      master online?, LED, every node (same JSON the page gets)
 //!   POST /api/v1/commands   run a command; waits for the master's LoRa result (up to 15 s)
 //!   PUT  /api/v1/nodes/:id/name   name a node (admin); the name is shown instead of its ID
+//!   PUT  /api/v1/nodes/:id/dimmable   mark a dimmer node's light dimmable or not (admin)
 //!
 //! Commands use the same JSON as the page's WebSocket, e.g.
 //!   {"action":"relay","node":"E26D","relay":1,"state":"toggle"}
@@ -30,6 +31,8 @@ use crate::{
 
 const RESULT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const MAX_NODE_NAME: usize = 40;
+/// A light that is not dimmable switches on for levels from this one up, and off below it.
+pub const SWITCH_ON_LEVEL: u8 = 40;
 
 #[derive(Deserialize, Debug, Default)]
 pub struct Command {
@@ -38,6 +41,9 @@ pub struct Command {
     pub relay: Option<u8>,
     pub state: Option<String>,
     pub level: Option<u8>,
+    /// Set by the server, never by callers: the dimmer switches at once instead of fading.
+    #[serde(skip)]
+    pub instant: bool,
 }
 
 // "all", or a node ID of 1-4 hex digits.
@@ -123,7 +129,11 @@ pub fn build(cmd: &Command, id: u64) -> Result<Value, String> {
             let state = valid_state(cmd.state.as_deref(), &["set", "next", "on", "off"])?;
             if state == "set" {
                 let level = cmd.level.filter(|l| *l <= 100).ok_or("Dimmer level must be 0-100.")?;
-                json!({ "type": "command", "id": id, "action": "dim", "node": node, "state": state, "level": level })
+                let mut out = json!({ "type": "command", "id": id, "action": "dim", "node": node, "state": state, "level": level });
+                if cmd.instant {
+                    out["instant"] = json!(true);
+                }
+                out
             } else {
                 json!({ "type": "command", "id": id, "action": "dim", "node": node, "state": state })
             }
@@ -136,6 +146,44 @@ pub fn build(cmd: &Command, id: u64) -> Result<Value, String> {
         other => return Err(format!("Unknown action \"{other}\".")),
     };
     Ok(out)
+}
+
+/// A light that is not dimmable only switches fully on or off, at once (no fade). Levels from
+/// SWITCH_ON_LEVEL up mean on, lower ones off, and "next" toggles. Anything else is passed on
+/// unchanged for `build` to refuse.
+pub fn on_off_only(cmd: &Command, now_on: bool) -> Command {
+    let on = match (cmd.state.as_deref(), cmd.level) {
+        (Some("on"), _) => true,
+        (Some("off"), _) => false,
+        (Some("next"), _) => !now_on,
+        (Some("set"), Some(level)) if level <= 100 => level >= SWITCH_ON_LEVEL,
+        _ => {
+            return Command { action: cmd.action.clone(), node: cmd.node.clone(), state: cmd.state.clone(), level: cmd.level, ..Default::default() };
+        }
+    };
+    Command {
+        action: "dim".into(),
+        node: cmd.node.clone(),
+        state: Some("set".into()),
+        level: Some(if on { 100 } else { 0 }),
+        relay: None,
+        instant: true,
+    }
+}
+
+/// The on/off-only version of a "dim" command for one node whose light is not dimmable.
+/// None for every other command (also for node "all", which keeps fading).
+async fn for_non_dimmable(st: &AppState, cmd: &Command) -> Option<Command> {
+    if cmd.action != "dim" {
+        return None;
+    }
+    let node = valid_node(cmd.node.as_deref()).ok()?;
+    let status = st.status.lock().await;
+    if !status.not_dimmable.contains(&node) {
+        return None;
+    }
+    let now_on = status.nodes.get(&node).and_then(|n| n.dimmer.as_ref()).and_then(|d| d["level"].as_u64()).is_some_and(|l| l > 0);
+    Some(on_off_only(cmd, now_on))
 }
 
 /// Problems with a command, as the HTTP status they map to.
@@ -177,6 +225,8 @@ pub async fn dispatch(
     if required_role(cmd) == Role::Admin && role != Role::Admin {
         return Err(CommandError::Forbidden(format!("Only an admin can run \"{}\" commands like this one.", cmd.action)));
     }
+    let switched = for_non_dimmable(st, cmd).await;
+    let cmd = switched.as_ref().unwrap_or(cmd);
     let id = st.next_id.fetch_add(1, Ordering::Relaxed);
     let out = build(cmd, id).map_err(CommandError::Invalid)?;
 
@@ -270,12 +320,53 @@ pub async fn rename_node(
     Ok(Json(json!({ "id": node, "name": name })))
 }
 
+#[derive(Deserialize, Debug, Default)]
+pub struct Dimmable {
+    pub dimmable: Option<bool>,
+}
+
+/// Marks a dimmer node's light as dimmable (fades, any level) or not (switches on/off at once).
+/// Admin only, like naming.
+pub async fn set_dimmable(
+    State(st): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    Json(body): Json<Dimmable>,
+) -> Result<Json<Value>, ApiError> {
+    if user.role != Role::Admin {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Only an admin can change whether a light is dimmable."));
+    }
+    let node = valid_node(Some(id.as_str())).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    if node == "all" {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Choose one node."));
+    }
+    let dimmable = body.dimmable.ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Send \"dimmable\": true or false."))?;
+    if let Err(e) = st.db.set_dimmable(&node, dimmable, &user.user.email) {
+        eprintln!("could not save the dimmable setting of node {node}: {e}");
+        return Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Could not save the setting."));
+    }
+    println!("node {node} dimmable = {dimmable}, set by {}", user.user.email);
+    let text = {
+        let mut status = st.status.lock().await;
+        let label = crate::node_label(&status, &node);
+        if dimmable {
+            status.not_dimmable.remove(&node);
+            format!("{label}: the light is dimmable and fades.")
+        } else {
+            status.not_dimmable.insert(node.clone());
+            format!("{label}: the light is not dimmable; it switches on and off at once.")
+        }
+    };
+    broadcast_state(&st, Some((text, "info"))).await;
+    Ok(Json(json!({ "id": node, "dimmable": dimmable })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn cmd(action: &str, node: Option<&str>, state: Option<&str>, level: Option<u8>) -> Command {
-        Command { action: action.into(), node: node.map(Into::into), state: state.map(Into::into), level, relay: None }
+        Command { action: action.into(), node: node.map(Into::into), state: state.map(Into::into), level, ..Default::default() }
     }
 
     #[test]
@@ -361,5 +452,56 @@ mod tests {
         let snap: Value = serde_json::from_str(&snapshot(&*st.status.lock().await)).unwrap();
         assert_eq!(snap["nodes"][0]["name"], Value::Null);
         assert_eq!(st.db.node_names().unwrap().into_keys().collect::<Vec<_>>(), ["77CA"]);
+    }
+
+    #[test]
+    fn non_dimmable_lights_only_switch_on_or_off_at_once() {
+        let dim = |state: &str, level: Option<u8>| cmd("dim", Some("E29E"), Some(state), level);
+        let parts = |c: Command| (c.state.unwrap(), c.level, c.instant);
+        let set = |level: u8| ("set".to_string(), Some(level), true);
+        assert_eq!(parts(on_off_only(&dim("on", None), false)), set(100));
+        assert_eq!(parts(on_off_only(&dim("off", None), true)), set(0));
+        assert_eq!(parts(on_off_only(&dim("set", Some(40)), false)), set(100));
+        assert_eq!(parts(on_off_only(&dim("set", Some(39)), true)), set(0));
+        assert_eq!(parts(on_off_only(&dim("next", None), false)), set(100));
+        assert_eq!(parts(on_off_only(&dim("next", None), true)), set(0));
+        // Bad commands are not turned into good ones.
+        assert!(build(&on_off_only(&dim("set", Some(101)), false), 1).is_err());
+        assert!(build(&on_off_only(&dim("blink", None), false), 1).is_err());
+
+        let out = build(&on_off_only(&dim("on", None), false), 3).unwrap();
+        assert_eq!(out["instant"], true);
+        assert_eq!(out["level"], 100);
+        // A dimmable light fades as before: no "instant" in the message.
+        assert_eq!(build(&dim("set", Some(50)), 4).unwrap().get("instant"), None);
+    }
+
+    async fn mark(st: &Arc<AppState>, role: Role, id: &str, dimmable: Option<bool>) -> Result<Value, StatusCode> {
+        set_dimmable(State(st.clone()), caller(role), Path(id.into()), Json(Dimmable { dimmable })).await.map(|j| j.0).map_err(|e| e.0)
+    }
+
+    #[tokio::test]
+    async fn admins_mark_lights_not_dimmable() {
+        let st = Arc::new(test_state());
+        st.status.lock().await.nodes.insert("E29E".into(), Default::default());
+
+        assert_eq!(mark(&st, Role::Member, "E29E", Some(false)).await, Err(StatusCode::FORBIDDEN));
+        assert_eq!(mark(&st, Role::Admin, "all", Some(false)).await, Err(StatusCode::BAD_REQUEST));
+        assert_eq!(mark(&st, Role::Admin, "E29E", None).await, Err(StatusCode::BAD_REQUEST));
+        let snap: Value = serde_json::from_str(&snapshot(&*st.status.lock().await)).unwrap();
+        assert_eq!(snap["nodes"][0]["dimmable"], true);
+
+        assert_eq!(mark(&st, Role::Admin, "e29e", Some(false)).await.unwrap(), json!({ "id": "E29E", "dimmable": false }));
+        let snap: Value = serde_json::from_str(&snapshot(&*st.status.lock().await)).unwrap();
+        assert_eq!(snap["nodes"][0]["dimmable"], false);
+        assert!(st.db.not_dimmable().unwrap().contains("E29E"));
+
+        let switched = for_non_dimmable(&st, &cmd("dim", Some("e29e"), Some("set"), Some(70))).await.unwrap();
+        assert_eq!((switched.level, switched.instant), (Some(100), true));
+        assert!(for_non_dimmable(&st, &cmd("dim", Some("all"), Some("on"), None)).await.is_none());
+        assert!(for_non_dimmable(&st, &cmd("fan", Some("E29E"), None, Some(50))).await.is_none());
+
+        mark(&st, Role::Admin, "E29E", Some(true)).await.unwrap();
+        assert!(for_non_dimmable(&st, &cmd("dim", Some("E29E"), Some("on"), None)).await.is_none());
     }
 }

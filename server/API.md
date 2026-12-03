@@ -12,7 +12,7 @@ Errors look like `{"error": "human-readable message"}`.
 | Web page (same origin) | the `automation_session` cookie. Requests that change something must send our own `Origin` (browsers do this automatically) |
 
 Only emails on the server's allowlist can sign in. **admin** may run every command;
-**member** may not run `scan`, `led`, curtain `learn` or fan `home`, or rename nodes (they get `403`).
+**member** may not run `scan`, `led`, curtain `learn` or fan `home`, rename nodes or change whether a light is dimmable (they get `403`).
 
 ### Sign in (mobile)
 
@@ -73,11 +73,12 @@ Revokes this device's access and refresh tokens.
     {"id": "E26D", "name": "Living room curtain", "reachable": true, "rssi": -40, "snr": 9.5, "relays": [false,false,false,false],
      "fan": null, "fan_homing": false,
      "curtain": {"position": 100, "moving": false, "learning": false, "learned": true, "open": true, "closed": false, "fault": false},
-     "dimmer": null}
+     "dimmer": null, "dimmable": true}
   ]
 }
 ```
 `name` is `null` until an admin names the node (see below). Show the name instead of the ID when there is one.
+`dimmable` is `true` unless an admin marked the node's light as not dimmable (see below); then show only on/off.
 
 ### `POST /api/v1/commands`
 Runs one command and waits (up to 15 s) for the ESP32 master's LoRa result.
@@ -88,6 +89,10 @@ Runs one command and waits (up to 15 s) for the ESP32 master's LoRa result.
 | `fan` | `node`, `level` 0-100 — or `state: "home"` (re-home) | member / **admin** for home |
 | `curtain` | `node`, `state`: `open` / `close` / `stop` / `goto` (+ `level` 0-100) / `learn` | member / **admin** for learn |
 | `dim` | `node`, `state`: `set` (+ `level` 0-100) / `next` / `on` / `off` | member |
+
+For a light that is not dimmable (`"dimmable": false`), the server turns `dim` into fully on or off and the
+light switches at once instead of fading: `set` with level 40 or more = on, below 40 = off; `next` toggles.
+`dim` for node `"all"` is sent unchanged (dimmable or not).
 | `status` | `node` (or `"all"`) | member |
 | `led` | `state`: `on` / `off` (master's test LED) | **admin** |
 | `scan` | – | **admin** |
@@ -116,6 +121,15 @@ The name is trimmed, at most 40 characters, no control characters. `""` or `null
 saved on the server (also for nodes that are not answering), and every open page and app gets a new `state` at once.
 
 `200` `{"id": "E26D", "name": "Living room curtain"}` · `400` bad ID or name · `403` not an admin
+
+### `PUT /api/v1/nodes/{id}/dimmable` (admin)
+```
+PUT /api/v1/nodes/E29E/dimmable   {"dimmable": false}
+```
+Marks a dimmer node's light as dimmable (default: fades, any level) or not (on/off only, no fade; needs the
+master and dimmer firmware from 2026-12-03). Saved on the server; every open page and app gets a new `state`.
+
+`200` `{"id": "E29E", "dimmable": false}` · `400` bad ID or missing `dimmable` · `403` not an admin
 
 ## Live updates: `GET /ws/ui` (WebSocket)
 

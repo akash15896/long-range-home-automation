@@ -250,6 +250,30 @@
       label.append(" ", chip);
     }
     head.append(label);
+    const dimmable = n.dimmable !== false;
+    if (isAdmin()) {
+      // Stored on the server: a light that is not dimmable only switches on/off, at once (no fade).
+      const toggle = document.createElement("button");
+      toggle.className = "small";
+      toggle.textContent = dimmable ? "Dimmable: yes" : "Dimmable: no";
+      toggle.title = "Change whether this light can be dimmed";
+      toggle.onclick = () => setDimmable(n, !dimmable);
+      head.append(toggle);
+    }
+
+    if (!dimmable) {
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      for (const [text, state] of [["On", "on"], ["Off", "off"]]) {
+        const b = document.createElement("button");
+        b.textContent = text;
+        b.disabled = !online;
+        b.onclick = () => send({ action: "dim", node: n.id, state });
+        actions.append(b);
+      }
+      box.append(head, actions);
+      return box;
+    }
 
     const slider = document.createElement("input");
     slider.type = "range";
@@ -392,6 +416,23 @@
       if (!r.ok) {
         const body = await r.json().catch(() => ({}));
         log(body.error || `Could not rename the node (error ${r.status}).`, "error");
+      }
+    } catch (_) {
+      log("Could not reach the server.", "error");
+    }
+  }
+
+  async function setDimmable(n, dimmable) {
+    try {
+      const r = await fetch(`/api/v1/nodes/${n.id}/dimmable`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dimmable }),
+      });
+      if (r.status === 401) { location.href = "/login"; return; }
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        log(body.error || `Could not change the setting (error ${r.status}).`, "error");
       }
     } catch (_) {
       log("Could not reach the server.", "error");

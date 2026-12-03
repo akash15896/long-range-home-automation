@@ -99,7 +99,8 @@ enum CmdStatus : uint8_t {
   STATUS_CURTAIN_FAULT = 5, STATUS_NO_DIMMER = 6
 };
 enum FanFlag : uint8_t { FAN_PRESENT = 1, FAN_HOMING = 2 };
-enum DimmerAction : uint8_t { DIMMER_SET = 0, DIMMER_NEXT = 1 };
+// DIMMER_SET_NOW: like DIMMER_SET, but switch at once without fading (a light that is not dimmable).
+enum DimmerAction : uint8_t { DIMMER_SET = 0, DIMMER_NEXT = 1, DIMMER_SET_NOW = 2 };
 enum DimmerFlag : uint8_t { DIMMER_PRESENT = 1, DIMMER_MAINS_OK = 2, DIMMER_FADING = 4 };
 
 // On air: MAGIC, type, dst(2), src(2), seq, len, data[len]
@@ -276,6 +277,14 @@ void setLevel(Channel &ch, uint8_t level, const char *source) {
   Serial.printf("%s -> %u%% (%s)\n", ch.name, level, source);
 }
 
+// Sets the level and jumps straight to it, without fading (for a light that is not dimmable).
+void switchNow(Channel &ch, uint8_t level, const char *source) {
+  setLevel(ch, level, source);
+  ch.kickUntil = 0;
+  ch.power = targetPower(ch);
+  applyPower(ch, ch.power);
+}
+
 // Next light step above the current level; wraps to OFF after 100 %.
 void nextLevel(const char *source) {
   for (uint8_t i = 0; i < LEVEL_COUNT; i++) {
@@ -423,8 +432,9 @@ uint8_t handleCommand(const Packet &p) {
     case CMD_GET_STATUS:
       return STATUS_OK;
     case CMD_DIMMER:
-      if (p.len < 3 || p.data[1] > 100 || p.data[2] > DIMMER_NEXT) return STATUS_BAD_RELAY;
+      if (p.len < 3 || p.data[1] > 100 || p.data[2] > DIMMER_SET_NOW) return STATUS_BAD_RELAY;
       if (p.data[2] == DIMMER_NEXT) nextLevel("master");
+      else if (p.data[2] == DIMMER_SET_NOW) switchNow(light, p.data[1], "master, no fade");
       else setLevel(light, p.data[1], "master");
       return STATUS_OK;
     case CMD_SET_FAN:

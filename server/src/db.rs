@@ -9,7 +9,7 @@
 //! or reusing an old refresh token revokes the whole family.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -119,6 +119,12 @@ CREATE INDEX IF NOT EXISTS tokens_family ON tokens(family);
 CREATE TABLE IF NOT EXISTS node_names (
     node       TEXT PRIMARY KEY,
     name       TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    updated_by TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_dimmable (
+    node       TEXT PRIMARY KEY,
+    dimmable   INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     updated_by TEXT NOT NULL
 );
@@ -288,6 +294,24 @@ impl Db {
         };
         Ok(())
     }
+
+    /// Dimmer nodes whose light an admin marked as not dimmable. Every other light is dimmable.
+    pub fn not_dimmable(&self) -> rusqlite::Result<BTreeSet<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT node FROM node_dimmable WHERE dimmable = 0")?;
+        let nodes = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(nodes)
+    }
+
+    /// Marks a dimmer node's light as dimmable or not.
+    pub fn set_dimmable(&self, node: &str, dimmable: bool, by: &str) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT INTO node_dimmable (node, dimmable, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(node) DO UPDATE SET dimmable = excluded.dimmable, updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+            params![node, dimmable, now(), by],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -353,5 +377,16 @@ mod tests {
         assert_eq!(names["E26D"], "Living room curtain");
         db.set_node_name("E26D", None, "boss@example.com").unwrap();
         assert_eq!(db.node_names().unwrap().into_keys().collect::<Vec<_>>(), ["E29E"]);
+    }
+
+    #[test]
+    fn lights_are_dimmable_until_marked_otherwise() {
+        let db = db();
+        assert!(db.not_dimmable().unwrap().is_empty());
+        db.set_dimmable("E29E", false, "boss@example.com").unwrap();
+        db.set_dimmable("77CA", true, "boss@example.com").unwrap();
+        assert_eq!(db.not_dimmable().unwrap().into_iter().collect::<Vec<_>>(), ["E29E"]);
+        db.set_dimmable("E29E", true, "boss@example.com").unwrap();
+        assert!(db.not_dimmable().unwrap().is_empty());
     }
 }

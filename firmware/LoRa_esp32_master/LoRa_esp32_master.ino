@@ -94,7 +94,8 @@ enum CurtainFlag : uint8_t {
   CURTAIN_AT_OPEN = 16, CURTAIN_AT_CLOSED = 32, CURTAIN_FAULT = 64, CURTAIN_LEARNING = 128
 };
 const uint8_t CURTAIN_UNKNOWN = 0xFF;
-enum DimmerAction : uint8_t { DIMMER_SET = 0, DIMMER_NEXT = 1 };
+// DIMMER_SET_NOW: like DIMMER_SET, but switch at once without fading (a light that is not dimmable).
+enum DimmerAction : uint8_t { DIMMER_SET = 0, DIMMER_NEXT = 1, DIMMER_SET_NOW = 2 };
 enum DimmerFlag : uint8_t { DIMMER_PRESENT = 1, DIMMER_MAINS_OK = 2, DIMMER_FADING = 4 };
 
 // On air: MAGIC, type, dst(2), src(2), seq, len, data[len]
@@ -193,6 +194,7 @@ struct ServerCommand {
   char state[7];    // on, off, toggle; fan: set, home; curtain: open, close, stop, learn, goto;
                     // dim: set, next, on, off
   uint8_t level;    // fan level, curtain position or dimmer level, 0-100
+  bool instant;     // dim: switch at once, no fade (the server sends this for lights that are not dimmable)
 };
 const uint8_t QUEUE_SIZE = 8;
 ServerCommand queue[QUEUE_SIZE];
@@ -542,6 +544,7 @@ void onServerEvent(WStype_t type, uint8_t *payload, size_t length) {
       c.relay = doc["relay"] | 0;
       strlcpy(c.state, doc["state"] | "", sizeof(c.state));
       c.level = doc["level"] | 0;
+      c.instant = doc["instant"] | false;
       queueCount++;
       break;
     }
@@ -603,6 +606,7 @@ void runServerCommand(const ServerCommand &c) {
       sendToServer(bad);
       return;
     }
+    if (c.instant && arg2 == DIMMER_SET) arg2 = DIMMER_SET_NOW;
   } else return;
 
   if (strcmp(c.node, "all") == 0) {

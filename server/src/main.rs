@@ -18,7 +18,7 @@ mod db;
 mod oidc;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -72,6 +72,8 @@ pub struct Status {
     nodes: BTreeMap<String, Node>,
     /// Names admins gave the nodes (saved in the database). Kept for nodes that are not in the list.
     names: BTreeMap<String, String>,
+    /// Dimmer nodes whose light is not dimmable (saved in the database): it only switches on or off, without fading.
+    not_dimmable: BTreeSet<String>,
     // Set when the master connects: its first node list is followed by a status request,
     // so the page learns which nodes are curtains without a manual refresh.
     refresh_on_nodes: bool,
@@ -131,6 +133,7 @@ async fn main() {
 
 fn new_state(config: Config, db: db::Db, http: reqwest::Client) -> AppState {
     let names = db.node_names().unwrap_or_else(|e| panic!("cannot read node names: {e}"));
+    let not_dimmable = db.not_dimmable().unwrap_or_else(|e| panic!("cannot read the dimmable settings: {e}"));
     AppState {
         config,
         db,
@@ -142,7 +145,7 @@ fn new_state(config: Config, db: db::Db, http: reqwest::Client) -> AppState {
         login_limiter: auth::RateLimiter::new(10, Duration::from_secs(15 * 60)),
         api_limiter: auth::RateLimiter::new(30, Duration::from_secs(60)),
         device: Mutex::new(None),
-        status: Mutex::new(Status { names, ..Status::default() }),
+        status: Mutex::new(Status { names, not_dimmable, ..Status::default() }),
         ui_tx: broadcast::channel(64).0,
         next_id: AtomicU64::new(1),
         waiters: Mutex::new(HashMap::new()),
@@ -171,6 +174,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/state", get(api::state))
         .route("/api/v1/commands", post(api::command))
         .route("/api/v1/nodes/:id/name", put(api::rename_node))
+        .route("/api/v1/nodes/:id/dimmable", put(api::set_dimmable))
         .route("/ws/ui", get(ui_ws))
         .route("/ws/device", get(device_ws))
         .with_state(state)
@@ -207,7 +211,7 @@ pub fn snapshot(status: &Status) -> String {
         .map(|(id, n)| {
             json!({
                 "id": id, "name": status.names.get(id), "relays": n.relays, "fan": n.fan, "fan_homing": n.fan_homing,
-                "curtain": n.curtain, "dimmer": n.dimmer, "rssi": n.rssi, "snr": n.snr, "reachable": n.reachable
+                "curtain": n.curtain, "dimmer": n.dimmer, "dimmable": !status.not_dimmable.contains(id), "rssi": n.rssi, "snr": n.snr, "reachable": n.reachable
             })
         })
         .collect();
