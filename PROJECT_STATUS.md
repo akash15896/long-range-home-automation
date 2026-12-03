@@ -3,6 +3,16 @@
 Paths below are relative to `firmware/` unless they start with `server/` (the sketches lived in the Arduino
 sketchbook root until 2026-11-18).
 
+## Update 2026-12-03 — "dimmable" light setting (server DEPLOYED, firmware NOT uploaded yet)
+- Alexa "not quite sure what went wrong": the Lambda timeout was the 3 s default. Set to 8 s; works now.
+- Admins mark a dimmer node's light dimmable or not (`PUT /api/v1/nodes/:id/dimmable`, table `node_dimmable`,
+  `dimmable` in the state, toggle on the web page). Not dimmable: the server sends `dim` as fully on (level >= 40)
+  or off, `next` toggles, with `"instant": true`; the master maps it to `DIMMER_SET_NOW` (2) and the dimmer node
+  switches without fading. Commit 8f4ad93; server deployed (old binary in `~/automation/backup-2026-12-03/`).
+- **Upload needed:** master (COM5) and dimmer E29E (COM8, in the mains board) firmware. Until then, do not mark
+  E29E not dimmable: the old master ignores `instant` (the light still fades, but only switches on/off).
+- iOS app not updated yet: it still shows the slider (the server maps levels anyway).
+
 ## Update 2026-11-29 — Alexa: private Smart Home skill + server support (DEPLOYED 2026-11-29)
 - Alexa skill (developer console, development stage, Europe/India region) → AWS Lambda `alexa-home-lora` in
   **eu-west-1** (Alexa rejects ap-south-1) → `POST /api/v1/commands` / `GET /api/v1/state` with the user's Amazon
