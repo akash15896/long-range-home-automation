@@ -28,7 +28,10 @@ To add or change a device, edit `DEVICES` in `lambda/index.mjs`, deploy, then sa
 2. **Skill** (developer.amazon.com/alexa/console/ask): Smart Home, payload v3, "Provision your own".
    Its locale must match the Echo's language.
 3. **Lambda** in **eu-west-1** for the Europe/India region (Alexa rejects other regions such as ap-south-1):
-   Node.js 22.x, arm64, handler `index.handler`, timeout 8 s, env `SERVER_URL=https://<server host>`.
+   Node.js 22.x, arm64, handler `index.handler`, env `SERVER_URL=https://<server host>`.
+   **Set the timeout to 8 s** (Configuration → General configuration). The default of 3 s is too short: a command
+   waits for the LoRa ACK, and the first one also waits for the Amazon token check. Alexa then says
+   "not quite sure what went wrong" and CloudWatch shows `Status: timeout` at `Duration: 3000.00 ms`.
    Trigger: **Alexa Smart Home** (not "Alexa Skills Kit") with the skill ID.
    Paste `lambda/index.mjs` as `index.mjs` and Deploy.
 4. **Skill → Smart Home:** the Lambda ARN in "Default endpoint" and "Europe and India". Clear other regions.
